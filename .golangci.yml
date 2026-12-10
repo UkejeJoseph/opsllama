@@ -1,0 +1,82 @@
+version: "2"
+
+linters:
+  enable:
+    - govet
+    - staticcheck
+    - errcheck
+    - ineffassign
+    - unused
+    - errorlint
+    - bodyclose
+    - revive
+    - gosec
+    - misspell
+    - forbidigo
+    - gocritic
+    - perfsprint
+    - unconvert
+    - usestdlibvars
+    - testifylint
+    - godot
+    - sloglint
+    - depguard
+  exclusions:
+    rules:
+      # The forbidigo exec-ban (os/exec, syscall.Exec, syscall.ForkExec) is only
+      # meant to apply to the tools and agent packages. Restrict it to files under
+      # internal/tools/ and internal/agent/ so other packages (e.g. future cmd/
+      # binaries or utilities) that legitimately need subprocess execution don't
+      # hit a misleading "forbidden in tools and agent packages" error.
+      # Go's regexp engine (RE2) has no negative lookahead, so path-except is used
+      # to apply the exclusion everywhere except those two package trees.
+      - path-except: (internal/tools/|internal/agent/)
+        linters:
+          - forbidigo
+  settings:
+    revive:
+      rules:
+        - name: exported
+        - name: error-return
+        - name: error-naming
+        - name: if-return
+        - name: var-naming
+
+    forbidigo:
+      forbid:
+        - pattern: "^os/exec"
+          msg: "os/exec is forbidden in tools and agent packages; use a mapped Go SDK instead"
+        - pattern: "^syscall\\.Exec$"
+          msg: "syscall.Exec is forbidden; use a mapped Go SDK instead"
+        - pattern: "^syscall\\.ForkExec$"
+          msg: "syscall.ForkExec is forbidden; use a mapped Go SDK instead"
+      exclude-godoc-examples: true
+
+    depguard:
+      rules:
+        main:
+          # depguard v2 defaults to deny-all without list-mode; lax allows everything except explicit denies.
+          list-mode: lax
+          deny:
+            - pkg: io/ioutil
+              desc: "Use corresponding 'os' or 'io' functions instead."
+            - pkg: github.com/pkg/errors
+              desc: "Use 'errors' or 'fmt' instead."
+            - pkg: golang.org/x/exp/slices
+              desc: "Use 'slices' from the standard library instead."
+            - pkg: github.com/stretchr/testify/assert
+              desc: "Use github.com/stretchr/testify/require instead"
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/opsllama/opsllama
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+

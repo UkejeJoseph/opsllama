@@ -1,0 +1,50 @@
+# Binaries
+/sre-agent
+/sre-agent.exe
+/bin/
+
+# GoReleaser
+/dist/
+
+# Test artifacts
+*.test
+*.out
+coverage.txt
+
+# Go workspace
+go.work
+go.work.sum
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Audit
+*.audit.jsonl
+
+# Plan files (internal — never commit)
+*.plan.md
+
+# Local env files
+.env
+
+# Local editor/agent session artifacts (never commit)
+.claude/scheduled_tasks.lock
+.claude/worktrees/
+
+# Environment & secrets
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+*.credentials
+.secrets.baseline

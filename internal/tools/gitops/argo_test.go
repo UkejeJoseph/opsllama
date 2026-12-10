@@ -1,0 +1,255 @@
+// Copyright 2026 Thiago Gonzaga
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package gitops_test
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/opsllama/opsllama/internal/tools"
+	"github.com/opsllama/opsllama/internal/tools/gitops"
+)
+
+var argoGVR = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
+
+func makeArgoDeps(objs ...runtime.Object) tools.Deps {
+	return makeDynDeps(argoGVR, "ApplicationList", 100, objs...)
+}
+
+func makeArgoApp(ns, name, project, syncStatus, healthStatus string) runtime.Object {
+	return makeUnstructured(map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "Application",
+		"metadata": map[string]any{
+			"name":      name,
+			"namespace": ns,
+		},
+		"spec": map[string]any{
+			"project": project,
+			"destination": map[string]any{
+				"server":    "https://kubernetes.default.svc",
+				"namespace": "prod",
+			},
+		},
+		"status": map[string]any{
+			"sync":   map[string]any{"status": syncStatus},
+			"health": map[string]any{"status": healthStatus},
+		},
+	})
+}
+
+func TestArgoListApps_HappyPath(t *testing.T) {
+	deps := makeArgoDeps(
+		makeArgoApp("argocd", "frontend", "default", "Synced", "Healthy"),
+		makeArgoApp("argocd", "backend", "default", "OutOfSync", "Degraded"),
+	)
+
+	tool := gitops.ArgoListAppsTool{}
+	args, env := tool.Validate([]byte(`{"namespace":"argocd"}`))
+	require.Nil(t, env)
+
+	result, err := tool.Execute(context.Background(), args, deps)
+	require.NoError(t, err)
+	require.Equal(t, tools.OutcomeOK, result.Outcome)
+	require.Contains(t, result.Summary, "2")
+
+	var apps []map[string]any
+	require.NoError(t, json.Unmarshal(result.Data, &apps))
+	require.Len(t, apps, 2)
+}
+
+func TestArgoListApps_AllNamespaces(t *testing.T) {
+	deps := makeArgoDeps(
+		makeArgoApp("argocd", "app1", "p1", "Synced", "Healthy"),
+	)
+
+	tool := gitops.ArgoListAppsTool{}
+	args, env := tool.Validate([]byte(`{}`))
+	require.Nil(t, env)
+
+	result, err := tool.Execute(context.Background(), args, deps)
+	require.NoError(t, err)
+	require.Equal(t, tools.OutcomeOK, result.Outcome)
+}
+
+func TestArgoListApps_Empty(t *testing.T) {
+	deps := makeArgoDeps()
+
+	tool := gitops.ArgoListAppsTool{}
+	args, env := tool.Validate([]byte(`{"namespace":"argocd"}`))
+	require.Nil(t, env)
+
+	result, err := tool.Execute(context.Background(), args, deps)
+	require.NoError(t, err)
+	require.Equal(t, tools.OutcomeOK, result.Outcome)
+	require.Contains(t, result.Summary, "0")
+}
+
+func TestArgoListApps_CRDAbsent(t *testing.T) {
+	deps := makeCRDAbsentDeps(argoGVR, "ApplicationList", "applications")
+
+	tool := gitops.ArgoListAppsTool{}
+	args, _ := tool.Validate([]byte(`{"namespace":"argocd"}`))
+
+	result, err := tool.Execute(context.Background(), args, deps)
+	require.NoError(t, err)
+	require.Equal(t, tools.OutcomeNotFound, result.Outcome)
+	require.Contains(t, result.Summary, "Argo CD Application CRD not installed")
+}
+
+func TestArgoGetApp_HappyPath(t *testing.T) {
+	deps := makeArgoDeps(makeArgoApp("argocd", "frontend", "default", "Synced", "Healthy"))
+
+	tool := gitops.ArgoGetAppTool{}
+	args, env := tool.Validate([]byte(`{"namespace":"argocd","name":"frontend"}`))
+	require.Nil(t, env)
+
+	result, err := tool.Execute(context.Background(), args, deps)
+	require.NoError(t, err)
+	require.Equal(t, tools.OutcomeOK, result.Outcome)
+	require.Contains(t, result.Summary, "argocd/frontend")
+}
+
+func TestArgoGetApp_SummarizesLargeFieldsAndResources(t *testing.T) {
+	resources := make([]any, 0, 50)
+	for i := 0; i < 48; i++ {
+		resources = append(resources, map[string]any{
+			"kind": "Deployment", "namespace": "prod", "name": "ok-svc",
+			"status": "Synced", "health": map[string]any{"status": "Healthy"},
+		})
+	}
+	resources = append(resources,
+		map[string]any{"kind": "Deployment", "namespace": "prod", "name": "bad-svc", "status": "OutOfSync", "health": map[string]any{"status": "Degraded"}},
+		map[string]any{"kind": "ConfigMap", "namespace": "prod", "name": "cm-drift", "status": "OutOfSync"},
+	)
+	history := make([]any, 8)
+	for i := range history {
+		history[i] = map[string]any{"id": int64(i), "revision": "rev"}
+	}
+
+	app := makeUnstructured(map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "Application",
+		"metadata": map[string]any{
+			"name":      "big-app",
+			"namespace": "argocd",
+			"managedFields": []any{
+				map[string]any{"manager": "argocd-application-controller"},
+			},
+			"annotations": map[string]any{
+				"kubectl.kubernetes.io/last-applied-configuration": `{"huge":"blob"}`,
+				"example.com/owner": "platform",
+			},
+		},
+		"spec": map[string]any{
+			"project": "default",
+		},
+		"status": map[string]any{
+			"sync":      map[string]any{"status": "OutOfSync"},
+			"health":    map[string]any{"status": "Degraded"},
+			"history":   history,
+			"resources": resources,
+			"operationState": map[string]any{
+				"phase": "Succeeded",
+				"syncResult": map[string]any{
+					"revision":  "abc123",
+					"resources": []any{map[string]any{"name": "res1"}, map[string]any{"name": "res2"}},
+				},
+			},
+		},
+	})
+
+	deps := makeArgoDeps(app)
+	tool := gitops.ArgoGetAppTool{}
+	args, env := tool.Validate([]byte(`{"namespace":"argocd","name":"big-app"}`))
+	require.Nil(t, env)
+
+	result, err := tool.Execute(context.Background(), args, deps)
+	require.NoError(t, err)
+	require.Equal(t, tools.OutcomeOK, result.Outcome)
+
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(result.Data, &got))
+
+	meta := got["metadata"].(map[string]any)
+	require.NotContains(t, meta, "managedFields")
+	anns := meta["annotations"].(map[string]any)
+	require.NotContains(t, anns, "kubectl.kubernetes.io/last-applied-configuration")
+	require.Equal(t, "platform", anns["example.com/owner"])
+
+	status := got["status"].(map[string]any)
+	require.NotContains(t, status, "resources")
+	resSum := status["resourcesSummary"].(map[string]any)
+	require.InDelta(t, float64(50), resSum["total"], 0.0001)
+	require.InDelta(t, float64(48), resSum["synced"], 0.0001)
+	require.InDelta(t, float64(2), resSum["outOfSync"], 0.0001)
+	require.InDelta(t, float64(1), resSum["degradedOrOther"], 0.0001)
+
+	nonHealthy := status["unhealthyOrOutOfSyncResources"].([]any)
+	require.Len(t, nonHealthy, 2)
+	require.Len(t, status["history"].([]any), 5)
+
+	opSyncRes := status["operationState"].(map[string]any)["syncResult"].(map[string]any)
+	require.NotContains(t, opSyncRes, "resources")
+	require.InDelta(t, float64(2), opSyncRes["resourceCount"], 0.0001)
+}
+
+func TestArgoGetApp_NotFound(t *testing.T) {
+	deps := makeArgoDeps() // no apps
+
+	tool := gitops.ArgoGetAppTool{}
+	args, env := tool.Validate([]byte(`{"namespace":"argocd","name":"missing"}`))
+	require.Nil(t, env)
+
+	result, err := tool.Execute(context.Background(), args, deps)
+	require.NoError(t, err)
+	require.Equal(t, tools.OutcomeNotFound, result.Outcome)
+}
+
+func TestArgoGetApp_ValidateRequiresFields(t *testing.T) {
+	tool := gitops.ArgoGetAppTool{}
+
+	_, env := tool.Validate([]byte(`{"namespace":"argocd"}`))
+	require.NotNil(t, env)
+	require.Equal(t, tools.OutcomeInvalidArgs, env.Outcome)
+
+	_, env = tool.Validate([]byte(`{"name":"app"}`))
+	require.NotNil(t, env)
+	require.Equal(t, tools.OutcomeInvalidArgs, env.Outcome)
+}
+
+func TestArgoListApps_SyncStatusInResult(t *testing.T) {
+	deps := makeArgoDeps(makeArgoApp("argocd", "myapp", "myproject", "OutOfSync", "Degraded"))
+
+	tool := gitops.ArgoListAppsTool{}
+	args, _ := tool.Validate([]byte(`{"namespace":"argocd"}`))
+
+	result, err := tool.Execute(context.Background(), args, deps)
+	require.NoError(t, err)
+	require.Equal(t, tools.OutcomeOK, result.Outcome)
+
+	var apps []map[string]any
+	require.NoError(t, json.Unmarshal(result.Data, &apps))
+	require.Len(t, apps, 1)
+	require.Equal(t, "OutOfSync", apps[0]["sync_status"])
+	require.Equal(t, "Degraded", apps[0]["health_status"])
+	require.Equal(t, "myproject", apps[0]["project"])
+}

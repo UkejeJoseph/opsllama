@@ -1,0 +1,82 @@
+name: Integration (kind)
+
+# Manual-only: this suite spins up a real kind cluster and is expensive, so it
+# never runs automatically on push, pull_request, or merges into main. Trigger
+# it on demand from the Actions tab (Run workflow).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  integration:
+    name: Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Cache Go Modules
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ runner.os }}-gomod-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gomod-
+
+      - name: Cache Go Build Cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-gobuild-integration-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-gobuild-integration-
+            ${{ runner.os }}-gobuild-
+
+      - name: Install kind
+        run: |
+          # --proto '=https' --tlsv1.2 forces HTTPS for the initial request and
+          # any redirects, so a downgrade to plain HTTP can never serve the
+          # binary we are about to run.
+          curl --proto '=https' --tlsv1.2 -fsSLo ./kind \
+            https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
+          chmod +x ./kind
+          sudo mv ./kind /usr/local/bin/kind
+          kind version
+
+      - name: Verify prerequisites
+        run: |
+          kubectl version --client
+          docker version --format '{{.Server.Version}}'
+
+      - name: Provision kind cluster
+        run: |
+          # The helper prints `export KUBECONFIG=...` on stdout. Match that exact
+          # prefix (rather than trusting the last line) so a stray diagnostic
+          # line can never write a malformed entry to GITHUB_ENV, and fail the
+          # step if the line is missing.
+          line="$(scripts/integration-cluster.sh up | grep -E '^export KUBECONFIG=' | tail -n1)"
+          if [[ -z "$line" ]]; then
+            echo "::error::cluster helper did not emit an 'export KUBECONFIG=' line" >&2
+            exit 1
+          fi
+          echo "${line#export }" >> "$GITHUB_ENV"
+
+      - name: Run integration suite
+        env:
+          INTEGRATION: "1"
+        run: go test ./internal/integration/... -timeout 30m -v
+
+      - name: Delete kind cluster
+        if: always()
+        run: scripts/integration-cluster.sh down

@@ -1,0 +1,162 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# Documentation: https://goreleaser.com
+version: 2
+
+project_name: opsllama
+
+before:
+  hooks:
+    - go mod tidy
+    # Fail if tidy mutated anything — ensures the tag is already tidy and
+    # the release is reproducible from source without hidden module changes.
+    - git diff --exit-code go.mod go.sum
+    - go mod verify
+
+builds:
+  - id: opsllama
+    main: ./cmd/opsllama
+    binary: opsllama
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    # Stamp binaries with the commit time, not the build time, so rebuilding a
+    # tag reproduces the same files.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    ldflags:
+      - -s -w
+      - -X github.com/opsllama/opsllama/internal/build.Version={{ .Version }}
+      - -X github.com/opsllama/opsllama/internal/build.Commit={{ .Commit }}
+      - -X github.com/opsllama/opsllama/internal/build.Date={{ .CommitDate }}
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      # Windows on arm64 is not a supported target for releases.
+      - goos: windows
+        goarch: arm64
+
+# Sign the macOS binaries with the Developer ID Application certificate and
+# notarize them with Apple, so Gatekeeper lets them run when installed from
+# the Homebrew cask or a downloaded archive. Runs on Linux (GoReleaser uses
+# quill). Skipped, with unsigned macOS binaries, when the certificate secret is
+# not configured. See docs/RELEASING.md for the secrets.
+notarize:
+  macos:
+    - enabled: '{{ if index .Env "MACOS_SIGN_P12" }}true{{ else }}false{{ end }}'
+      ids:
+        - opsllama
+      sign:
+        certificate: "{{ .Env.MACOS_SIGN_P12 }}"
+        password: "{{ .Env.MACOS_SIGN_PASSWORD }}"
+      notarize:
+        issuer_id: "{{ .Env.MACOS_NOTARY_ISSUER_ID }}"
+        key_id: "{{ .Env.MACOS_NOTARY_KEY_ID }}"
+        key: "{{ .Env.MACOS_NOTARY_KEY }}"
+        wait: true
+        timeout: 20m
+
+archives:
+  - id: opsllama
+    ids:
+      - opsllama
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+# Keyless cosign signature over checksums.txt, which covers every archive and
+# package. The Sigstore bundle is uploaded next to it as
+# checksums.txt.sigstore.json; verify with:
+#   cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+#     --certificate-identity-regexp '^https://github.com/opsllama/opsllama/\.github/workflows/goreleaser\.yaml@refs/tags/v' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "--yes"
+      - "${artifact}"
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot-{{ .ShortCommit }}"
+
+changelog:
+  # The release body is sourced from the release-please PR, so disable
+  # GoReleaser's own changelog generation.
+  disable: true
+
+nfpms:
+  - id: opsllama
+    package_name: opsllama
+    ids:
+      - opsllama
+    vendor: Thiago Gonzaga
+    homepage: https://github.com/opsllama/opsllama
+    maintainer: Thiago Gonzaga <devops-thiago@users.noreply.github.com>
+    description: |-
+      SRE diagnostic agent for Kubernetes and cloud infrastructure.
+      opsllama investigates incidents with a tool-calling model you run
+      locally (served by Ollama), using typed read-only tools instead of
+      shell commands.
+    license: Apache-2.0
+    formats:
+      - deb
+      - rpm
+    bindir: /usr/bin
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/opsllama/LICENSE
+      - src: README.md
+        dst: /usr/share/doc/opsllama/README.md
+
+homebrew_casks:
+  - name: opsllama
+    ids:
+      - opsllama
+    binaries:
+      - opsllama
+    # Skip publishing the cask (but not the rest of the release) when the
+    # workflow could not mint a tap token.
+    skip_upload: '{{ if .Env.HOMEBREW_TAP_TOKEN }}false{{ else }}true{{ end }}'
+    repository:
+      owner: opsllama
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    homepage: https://github.com/opsllama/opsllama
+    description: SRE diagnostic agent for Kubernetes and cloud infrastructure, running on local models
+    commit_author:
+      name: goreleaser-bot
+      email: goreleaser-bot@users.noreply.github.com
+
+release:
+  github:
+    owner: opsllama
+    name: opsllama
+  # release-please creates the release as a draft (with the tag), because
+  # releases are immutable once published and assets cannot be added after.
+  # GoReleaser uploads into that draft and leaves it a draft; the Publish
+  # release workflow publishes it once every release workflow has succeeded.
+  mode: append
+  use_existing_draft: true
+  draft: true
+  prerelease: auto

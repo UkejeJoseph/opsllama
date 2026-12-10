@@ -1,0 +1,98 @@
+name: release-please
+
+on:
+  push:
+    branches:
+      - main
+
+# Read-only by default; the job below declares the write access it needs.
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    permissions:
+      contents: write
+      pull-requests: write
+    name: Release Please
+    runs-on: ubuntu-latest
+    env:
+      # Resolved at job level because a step-level `if` cannot read secrets.
+      HAS_RELEASE_APP: ${{ vars.RELEASE_APP_CLIENT_ID != '' && secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+    steps:
+      # release-please needs a GitHub App token, not GITHUB_TOKEN. It creates the vX.Y.Z tag and GitHub release from inside this
+      # run, and GitHub does not start new workflow runs for events created with
+      # GITHUB_TOKEN. With GITHUB_TOKEN the tag appears but the tag-driven
+      # publishers (goreleaser.yaml, release.yml) never fire, so a release
+      # produces no binaries and no container image.
+      #
+      # The token comes from the opsllama release GitHub App (variable
+      # RELEASE_APP_CLIENT_ID, secret RELEASE_APP_PRIVATE_KEY). It is minted per
+      # run, expires within an hour, and is limited to this repository's
+      # contents and pull requests. The GITHUB_TOKEN fallback keeps the release
+      # PR flow working before the app is configured; the warning below says
+      # what is degraded.
+      - name: Warn when the release app is not configured
+        if: env.HAS_RELEASE_APP != 'true'
+        run: |
+          echo "::warning::The release GitHub App is not configured (RELEASE_APP_CLIENT_ID / RELEASE_APP_PRIVATE_KEY) — falling back to GITHUB_TOKEN. Two consequences: (1) release-please cannot open the release PR at all unless Settings > Actions > General > 'Allow GitHub Actions to create and approve pull requests' is enabled; (2) even then, tags created by this run will NOT trigger the tag-driven publish workflows, because GitHub suppresses workflow runs for events created with GITHUB_TOKEN."
+
+      - name: Mint release token
+        id: app-token
+        if: env.HAS_RELEASE_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          # The action already defaults to the current repository when neither
+          # owner nor repositories is set; naming it keeps the scope explicit.
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Version-baseline invariant (was a `_comment` key in
+      # release-please-config.json until it turned out the schema sets
+      # additionalProperties: false at the top level):
+      #
+      # The version in .release-please-manifest.json is the baseline
+      # release-please computes the next version from. It must not sit below any
+      # version already declared in the tree (charts/opsllama/Chart.yaml version
+      # + appVersion, internal/build.Version) — release-please rewrites those
+      # annotated lines to whatever it computes, so a lower baseline makes the
+      # first release renumber the chart downwards and chart-release then
+      # publishes the lower version. Keep all four in sync when changing any.
+      - name: Run release-please
+        id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      # release-please does not assign PRs natively; assign the open release PR
+      # to the maintainer so it shows up in their review queue.
+      # The PR number is extracted in the shell, not with fromJSON() in the env
+      # block. `pr` is a JSON string of release-please's PullRequest object, but
+      # it is unset when no release PR is produced -- including when the step
+      # above fails -- and fromJSON("") is a template error, not an empty
+      # string: the first run on main died with "The template is not valid ...
+      # Error reading JToken from JsonReader" even though this step was gated
+      # on `if`. Template expressions in env are evaluated before that gate
+      # helps, so the raw string is passed through and parsed defensively here.
+      - name: Assign release PR to maintainer
+        if: ${{ steps.release.outputs.pr }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          PR_JSON: ${{ steps.release.outputs.pr }}
+        run: |
+          set -euo pipefail
+          pr_number="$(printf '%s' "$PR_JSON" \
+            | sed -n 's/.*"number"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
+            | head -n1)"
+          if [ -z "$pr_number" ]; then
+            echo "::warning::no release PR number in release-please output; skipping assignment"
+            exit 0
+          fi
+          gh pr edit "$pr_number" --add-assignee devops-thiago \
+            --repo "${{ github.repository }}" || \
+            echo "::warning::could not assign PR #$pr_number"

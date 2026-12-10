@@ -1,0 +1,28 @@
+apiVersion: v2
+name: opsllama
+description: |
+  Autonomous SRE diagnostic agent for Kubernetes. Installs the opsllama-controller
+  Deployment, a read-only diagnostic ClusterRole, an optional namespace-scoped
+  recovery Role, a ServiceAccount with configurable workload identity
+  (IRSA, EKS Pod Identity, static Secret, or none), and an optional bundled Ollama.
+type: application
+# Both version lines carry the release-please marker: release-please's generic
+# updater only rewrites annotated lines, and this file is listed under
+# `extra-files` in release-please-config.json. Without the markers the entry is
+# a no-op and the chart silently stops tracking the release version.
+version: 1.0.3 # x-release-please-version
+appVersion: "1.0.3" # x-release-please-version
+home: https://github.com/opsllama/opsllama
+sources:
+  - https://github.com/opsllama/opsllama
+keywords:
+  - sre
+  - kubernetes
+  - diagnostics
+  - ollama
+  - eks
+maintainers:
+  - name: Thiago Gonzaga
+    url: https://github.com/devops-thiago
+annotations:
+  category: Monitoring
