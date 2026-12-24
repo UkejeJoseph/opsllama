@@ -11,7 +11,7 @@
 # Digest only, no tag: naming both is redundant since the digest wins, and it
 # lets the two drift apart into a misleading label. The runtime stage below is
 # written the same way.
-FROM --platform=$BUILDPLATFORM golang@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
+FROM --platform=$BUILDPLATFORM golang@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS builder
 
 # TARGETOS/TARGETARCH are provided by buildx for cross-compilation.
 ARG TARGETOS
